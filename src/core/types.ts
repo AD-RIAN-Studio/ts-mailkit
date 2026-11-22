@@ -166,12 +166,32 @@ export interface SendMailOptions extends MailAddressOptions, MailMetadataOptions
 }
 
 /**
+ * Opt-in behavior for transports with a per-request recipient limit.
+ */
+export interface BatchLoopOptions {
+  /**
+   * Split a batch that exceeds the transport's per-request recipient limit
+   * into multiple sequential requests instead of throwing.
+   *
+   * Zoho CPaaS accepts at most 500 recipients per request across `to`, `cc`,
+   * and `bcc`. When enabled, the CPaaS transport splits the `to` list across
+   * requests. `cc` and `bcc` recipients are included in the first request
+   * only, so they receive exactly one copy.
+   *
+   * Transports without a per-request limit ignore this option.
+   *
+   * @default false
+   */
+  loopBatch?: boolean;
+}
+
+/**
  * Transport-level batch of a single raw email content to many recipients.
  *
  * The provider delivers an individual copy to each recipient, so recipients
  * are not exposed to one another.
  */
-export type BulkSendOptions = SendMailOptions & TrackingOptions;
+export type BulkSendOptions = SendMailOptions & TrackingOptions & BatchLoopOptions;
 
 /**
  * Options for sending a single email using a provider-side template.
@@ -197,7 +217,8 @@ export interface KnownTemplateSendOptions extends MailAddressOptions, TrackingOp
  * Each recipient may carry its own `mergeInfo` so the provider can
  * personalize the template per recipient.
  */
-export interface BulkKnownTemplateSendOptions extends MailAddressOptions, TrackingOptions {
+export interface BulkKnownTemplateSendOptions
+  extends MailAddressOptions, TrackingOptions, BatchLoopOptions {
   /**
    * Provider-side template identifier (e.g. Zoho `template_key`).
    */
@@ -214,7 +235,7 @@ export interface BulkKnownTemplateSendOptions extends MailAddressOptions, Tracki
  * provider-side template and `mergeInfo`.
  */
 export interface SendBulkMailOptions
-  extends MailAddressOptions, MailMetadataOptions, TrackingOptions {
+  extends MailAddressOptions, MailMetadataOptions, TrackingOptions, BatchLoopOptions {
   /**
    * Templated email DTO rendered once and sent to every recipient.
    */

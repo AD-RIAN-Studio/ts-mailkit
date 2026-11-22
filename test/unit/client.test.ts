@@ -147,6 +147,7 @@ describe("MailKit Client", () => {
       to: ["a@example.com", "b@example.com"],
       template: dto,
       trackClicks: true,
+      loopBatch: true,
     });
 
     expect(result.success).toBe(true);
@@ -157,6 +158,7 @@ describe("MailKit Client", () => {
     expect(bulk[0].to).toEqual(["a@example.com", "b@example.com"]);
     expect(bulk[0].subject).toBe("Bulk Subject");
     expect(bulk[0].trackClicks).toBe(true);
+    expect(bulk[0].loopBatch).toBe(true);
   });
 
   it("sendKnownTemplate delegates to transport.sendKnownTemplate", async () => {

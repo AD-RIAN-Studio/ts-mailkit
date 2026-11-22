@@ -10,7 +10,7 @@ Works seamlessly in **Node.js**, **Cloudflare Workers** (`workerd`), **Bun**, **
 
 - **Type-Safe DTOs**: Strongly-typed Data Transfer Objects for transactional emails (verification, password reset, 2FA, magic links, newsletters).
 - **Pluggable Transports (`IEmailSender`)**: Decoupled transport adapter interface with built-in senders:
-  - `CpaasHttpSender` (Zoho CPaaS transactional API via native `fetch`; rejects requests over 500 recipients before dispatch).
+  - `CpaasHttpSender` (Zoho CPaaS transactional API via native `fetch`; rejects requests over 500 recipients before dispatch unless `loopBatch` is enabled).
   - `MemoryEmailSender` (In-memory mock transport for unit and integration testing).
   - `ConsoleEmailSender` (Formatted terminal logger for local development).
 - **Zero Runtime Dependencies**: Core uses standard web APIs (global `fetch`), ensuring zero heavy dependencies and complete edge compatibility.
@@ -258,7 +258,7 @@ export class CustomSmtpSender implements IEmailSender {
 
 ### 7. Bulk Messaging & Provider-Side Templates
 
-`MailKit` exposes four canonical send methods. Bulk methods hit the provider's batch endpoints directly (no client-side loops) and deliver an individual copy to each recipient.
+`MailKit` exposes four canonical send methods. Bulk methods hit the provider's batch endpoints directly and deliver an individual copy to each recipient. Set `loopBatch: true` on a bulk call to split batches larger than the provider's per-request limit into sequential requests.
 
 ```ts
 // 1. Bulk manual template: the SAME rendered DTO is delivered individually
@@ -286,11 +286,19 @@ await mailer.sendBulkKnownTemplate({
     { address: "sam@example.com", name: "Sam", mergeInfo: { user_name: "Sam" } },
   ],
 });
+
+// 4. Oversized batches: split into sequential provider requests instead of
+//    throwing when the 500-recipient limit is exceeded.
+await mailer.sendBulkMail({
+  to: recipients, // e.g. 1,200 addresses
+  template: newsletterDto,
+  loopBatch: true,
+});
 ```
 
 Set `CpaasHttpConfig.preferTemplateAlias: true` to send `template_alias` instead of `template_key`. Every transport returns a unified `SendResult` whose `rawResponse` field holds the provider's raw response (typed via the exported `CpaasSuccessResponse` / `CpaasErrorResponse` types).
 
-> **Recipient limit:** Zoho CPaaS accepts at most **500 recipients per request**, counted across `to`, `cc`, and `bcc`. `CpaasHttpSender` validates this before making any network request and throws a `TransportError` when exceeded.
+> **Recipient limit:** Zoho CPaaS accepts at most **500 recipients per request**, counted across `to`, `cc`, and `bcc`. By default, `CpaasHttpSender` validates this before making any network request and throws a `TransportError` when exceeded. Pass `loopBatch: true` to split the `to` list into sequential requests instead; `cc` and `bcc` are included in the first request only so each recipient receives exactly one copy. When a batch is split, `SendResult.rawResponse` is an array of the provider's responses in request order; a single request keeps the usual object shape.
 
 ### 8. Building Upload-Ready Templates
 

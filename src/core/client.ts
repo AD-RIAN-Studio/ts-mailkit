@@ -189,6 +189,7 @@ export class MailKit {
       trackOpens: options.trackOpens,
       bounceAddress: options.bounceAddress,
       clientReference: options.clientReference,
+      loopBatch: options.loopBatch,
     });
   }
 

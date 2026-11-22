@@ -329,6 +329,164 @@ describe("CpaasHttpSender", () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  it("splits bulk sends into sequential requests when loopBatch is enabled", async () => {
+    const capturedBodies: any[] = [];
+    let callCount = 0;
+
+    const mockFetch = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      capturedBodies.push(JSON.parse(init.body as string));
+      callCount++;
+      return mockResponse({
+        data: [{ code: "EM_104", message: "OK" }],
+        message: "OK",
+        request_id: `req-${callCount}`,
+      });
+    });
+
+    const sender = new CpaasHttpSender({
+      apiToken: "token",
+      from: "from@domain.com",
+      fetch: mockFetch,
+    });
+
+    const recipients = Array.from({ length: 700 }, (_, i) => `user${i}@example.com`);
+
+    const res = await sender.sendBulk({
+      to: recipients,
+      subject: "Looped",
+      html: "<p>Looped</p>",
+      loopBatch: true,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(capturedBodies[0].to).toHaveLength(500);
+    expect(capturedBodies[1].to).toHaveLength(200);
+    expect(capturedBodies[0].to[0].email_address.address).toBe("user0@example.com");
+    expect(capturedBodies[1].to[0].email_address.address).toBe("user500@example.com");
+    expect(res.success).toBe(true);
+    expect(Array.isArray(res.rawResponse)).toBe(true);
+    expect((res.rawResponse as any[])[0].request_id).toBe("req-1");
+    expect((res.rawResponse as any[])[1].request_id).toBe("req-2");
+  });
+
+  it("splits bulk template sends and preserves per-recipient merge info when loopBatch is enabled", async () => {
+    const capturedBodies: any[] = [];
+
+    const mockFetch = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      capturedBodies.push(JSON.parse(init.body as string));
+      return mockResponse({ data: [{ code: "EM_104", message: "OK" }] });
+    });
+
+    const sender = new CpaasHttpSender({
+      apiToken: "token",
+      from: "from@domain.com",
+      fetch: mockFetch,
+    });
+
+    const recipients = Array.from({ length: 501 }, (_, i) => ({
+      address: `user${i}@example.com`,
+      mergeInfo: { user_name: `User ${i}` },
+    }));
+
+    await sender.sendBulkKnownTemplate({
+      templateId: "welcome",
+      to: recipients,
+      loopBatch: true,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(capturedBodies[0].to).toHaveLength(500);
+    expect(capturedBodies[1].to).toHaveLength(1);
+    expect(capturedBodies[0].to[0].merge_info).toEqual({ user_name: "User 0" });
+    expect(capturedBodies[1].to[0].merge_info).toEqual({ user_name: "User 500" });
+  });
+
+  it("attaches cc and bcc to the first looped request only", async () => {
+    const capturedBodies: any[] = [];
+
+    const mockFetch = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      capturedBodies.push(JSON.parse(init.body as string));
+      return mockResponse({ data: [{ code: "EM_104", message: "OK" }] });
+    });
+
+    const sender = new CpaasHttpSender({
+      apiToken: "token",
+      from: "from@domain.com",
+      fetch: mockFetch,
+    });
+
+    const to = Array.from({ length: 600 }, (_, i) => `to${i}@example.com`);
+    const cc = Array.from({ length: 10 }, (_, i) => `cc${i}@example.com`);
+    const bcc = Array.from({ length: 5 }, (_, i) => `bcc${i}@example.com`);
+
+    await sender.sendBulk({
+      to,
+      cc,
+      bcc,
+      subject: "Looped",
+      html: "<p>Looped</p>",
+      loopBatch: true,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(capturedBodies[0].to).toHaveLength(485);
+    expect(capturedBodies[0].cc).toHaveLength(10);
+    expect(capturedBodies[0].bcc).toHaveLength(5);
+    expect(capturedBodies[1].to).toHaveLength(115);
+    expect(capturedBodies[1].cc).toBeUndefined();
+    expect(capturedBodies[1].bcc).toBeUndefined();
+  });
+
+  it("keeps a single request for exactly 500 recipients when loopBatch is enabled", async () => {
+    const mockFetch = vi.fn().mockResolvedValue(mockResponse({ data: [{ code: "EM_104" }] }));
+    const sender = new CpaasHttpSender({
+      apiToken: "token",
+      from: "from@domain.com",
+      fetch: mockFetch,
+    });
+
+    const recipients = Array.from({ length: 500 }, (_, i) => `user${i}@example.com`);
+    const res = await sender.sendBulk({
+      to: recipients,
+      subject: "Exactly 500",
+      html: "<p>Exactly 500</p>",
+      loopBatch: true,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(res.success).toBe(true);
+    expect(Array.isArray(res.rawResponse)).toBe(false);
+  });
+
+  it("reports which looped request failed", async () => {
+    let callCount = 0;
+    const mockFetch = vi.fn().mockImplementation(async () => {
+      callCount++;
+      return callCount === 2
+        ? mockResponse({ data: { error_code: "TM_3004", message: "Invalid request" } }, false, 400)
+        : mockResponse({ data: [{ code: "EM_104", message: "OK" }] });
+    });
+
+    const sender = new CpaasHttpSender({
+      apiToken: "token",
+      from: "from@domain.com",
+      fetch: mockFetch,
+    });
+
+    const recipients = Array.from({ length: 700 }, (_, i) => `user${i}@example.com`);
+
+    await expect(
+      sender.sendBulk({
+        to: recipients,
+        subject: "Looped",
+        html: "<p>Looped</p>",
+        loopBatch: true,
+      }),
+    ).rejects.toThrow("Batch request 2 of 2 failed");
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
   it("enforces the recipient limit on bulk and template sends", async () => {
     const mockFetch = vi.fn();
     const sender = new CpaasHttpSender({

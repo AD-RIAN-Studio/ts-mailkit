@@ -2,6 +2,7 @@ import { ConfigurationError, TransportError } from "../../core/errors.js";
 import {
   normalizeRecipient,
   normalizeRecipients,
+  type EmailAddress,
   type EmailAttachment,
   type Recipient,
   type SendMailOptions,
@@ -54,6 +55,13 @@ interface CommonOptions {
   clientReference?: string;
 }
 
+/** One request's worth of recipients produced by batch splitting. */
+interface RecipientChunk<T> {
+  to: T[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+}
+
 /**
  * Zoho CPaaS transactional email HTTP transport adapter.
  *
@@ -67,7 +75,8 @@ interface CommonOptions {
  * - `sendBulkKnownTemplate` — batch template email (`POST /v1.1/email/template/batch`)
  *
  * Requests exceeding Zoho's 500-recipient limit (across `to`, `cc`, and `bcc`)
- * are rejected before any network call is made.
+ * are rejected before any network call is made unless `loopBatch` is enabled on
+ * a bulk send, in which case the batch is split across sequential requests.
  */
 export class CpaasHttpSender implements IEmailSender {
   readonly name = "cpaas";
@@ -123,10 +132,13 @@ export class CpaasHttpSender implements IEmailSender {
   /**
    * Dispatches a batch of a single raw email content to many recipients.
    * The provider delivers an individual copy to each recipient.
+   *
+   * Set `loopBatch: true` to split batches over Zoho's 500-recipient limit
+   * into sequential requests instead of throwing.
    */
   async sendBulk(options: BulkSendOptions): Promise<SendResult> {
-    const payload: CpaasBatchSendPayload = this.buildSendPayload(options);
-    return await this.post(`${this.apiBase}/email/batch`, payload);
+    const payloads = this.buildSendBulkPayloads(options);
+    return await this.postMany(`${this.apiBase}/email/batch`, payloads);
   }
 
   /**
@@ -140,10 +152,13 @@ export class CpaasHttpSender implements IEmailSender {
   /**
    * Dispatches a batch of emails using a provider-side template, with
    * optional per-recipient merge data.
+   *
+   * Set `loopBatch: true` to split batches over Zoho's 500-recipient limit
+   * into sequential requests instead of throwing.
    */
   async sendBulkKnownTemplate(options: BulkKnownTemplateSendOptions): Promise<SendResult> {
-    const payload = this.buildBatchTemplatePayload(options);
-    return await this.post(`${this.apiBase}/email/template/batch`, payload);
+    const payloads = this.buildBatchTemplatePayloads(options);
+    return await this.postMany(`${this.apiBase}/email/template/batch`, payloads);
   }
 
   // ─── Payload builders ──────────────────────────────────────────────────────
@@ -168,6 +183,57 @@ export class CpaasHttpSender implements IEmailSender {
         { transportName: this.name },
       );
     }
+  }
+
+  /**
+   * Splits recipients into provider-sized requests when `loopBatch` is set.
+   *
+   * `cc` and `bcc` are kept on the first request only, so those recipients
+   * receive exactly one copy. Subsequent requests carry `to` recipients only.
+   */
+  private splitRecipientChunks<T>(
+    to: T[],
+    cc: EmailAddress[],
+    bcc: EmailAddress[],
+    loopBatch?: boolean,
+  ): RecipientChunk<T>[] {
+    const total = to.length + cc.length + bcc.length;
+    if (total <= CPAAS_MAX_RECIPIENTS) {
+      return [{ to, cc, bcc }];
+    }
+
+    if (!loopBatch) {
+      throw new TransportError(
+        `CpaasHttpSender: Too many recipients (${total}). Zoho CPaaS accepts at most ${CPAAS_MAX_RECIPIENTS} recipients per request across to, cc, and bcc. Pass loopBatch: true to split the batch into sequential requests.`,
+        { transportName: this.name },
+      );
+    }
+
+    const fixedRecipients = cc.length + bcc.length;
+    if (fixedRecipients >= CPAAS_MAX_RECIPIENTS) {
+      throw new TransportError(
+        `CpaasHttpSender: Cannot loop batch because cc and bcc total ${fixedRecipients} recipients, leaving no room for a to recipient in a request. Split the cc and bcc recipients manually.`,
+        { transportName: this.name },
+      );
+    }
+
+    const chunks: RecipientChunk<T>[] = [];
+    let offset = 0;
+
+    while (offset < to.length) {
+      const isFirst = chunks.length === 0;
+      const capacity = CPAAS_MAX_RECIPIENTS - (isFirst ? fixedRecipients : 0);
+      const chunkTo = to.slice(offset, offset + capacity);
+
+      chunks.push({
+        to: chunkTo,
+        cc: isFirst ? cc : [],
+        bcc: isFirst ? bcc : [],
+      });
+      offset += chunkTo.length;
+    }
+
+    return chunks;
   }
 
   private buildSendPayload(options: SendMailOptions): CpaasSendPayload {
@@ -197,6 +263,41 @@ export class CpaasHttpSender implements IEmailSender {
 
     this.applyCommon(payload, options);
     return payload;
+  }
+
+  private buildSendBulkPayloads(options: BulkSendOptions): CpaasBatchSendPayload[] {
+    const toRecipients = normalizeRecipients(options.to);
+    if (toRecipients.length === 0) {
+      throw new TransportError("CpaasHttpSender: At least one recipient (to) must be specified.", {
+        transportName: this.name,
+      });
+    }
+
+    const chunks = this.splitRecipientChunks(
+      toRecipients,
+      normalizeRecipients(options.cc),
+      normalizeRecipients(options.bcc),
+      options.loopBatch,
+    );
+    const resolvedFrom = options.from ? normalizeRecipient(options.from) : this.defaultFrom;
+
+    return chunks.map((chunk) => {
+      const payload: CpaasBatchSendPayload = {
+        from: {
+          address: resolvedFrom.address,
+          name: resolvedFrom.name,
+        },
+        to: chunk.to.map((r) => ({
+          email_address: { address: r.address, name: r.name || "" },
+        })),
+        subject: options.subject,
+        htmlbody: options.html,
+        textbody: options.text,
+      };
+
+      this.applyCommon(payload, options, chunk);
+      return payload;
+    });
   }
 
   private buildTemplatePayload(options: KnownTemplateSendOptions): CpaasTemplateSendPayload {
@@ -230,56 +331,62 @@ export class CpaasHttpSender implements IEmailSender {
     return payload;
   }
 
-  private buildBatchTemplatePayload(
+  private buildBatchTemplatePayloads(
     options: BulkKnownTemplateSendOptions,
-  ): CpaasBatchTemplateSendPayload {
-    this.assertRecipientLimit(options.to, options.cc, options.bcc);
-
+  ): CpaasBatchTemplateSendPayload[] {
     if (!options.to || options.to.length === 0) {
       throw new TransportError("CpaasHttpSender: At least one recipient (to) must be specified.", {
         transportName: this.name,
       });
     }
 
+    const chunks = this.splitRecipientChunks(
+      options.to,
+      normalizeRecipients(options.cc),
+      normalizeRecipients(options.bcc),
+      options.loopBatch,
+    );
     const resolvedFrom = options.from ? normalizeRecipient(options.from) : this.defaultFrom;
 
-    const payload: CpaasBatchTemplateSendPayload = {
-      ...this.templateRef(options.templateId),
-      from: {
-        address: resolvedFrom.address,
-        name: resolvedFrom.name,
-      },
-      to: options.to.map((r) => ({
-        email_address: { address: r.address, name: r.name || "" },
-        ...(r.mergeInfo ? { merge_info: r.mergeInfo } : {}),
-      })),
-    };
+    return chunks.map((chunk) => {
+      const payload: CpaasBatchTemplateSendPayload = {
+        ...this.templateRef(options.templateId),
+        from: {
+          address: resolvedFrom.address,
+          name: resolvedFrom.name,
+        },
+        to: chunk.to.map((r) => ({
+          email_address: { address: r.address, name: r.name || "" },
+          ...(r.mergeInfo ? { merge_info: r.mergeInfo } : {}),
+        })),
+      };
 
-    this.applyCommon(payload, options);
-    return payload;
+      this.applyCommon(payload, options, chunk);
+      return payload;
+    });
   }
 
   private templateRef(templateId: string): { template_key?: string; template_alias?: string } {
     return this.preferTemplateAlias ? { template_alias: templateId } : { template_key: templateId };
   }
 
-  private applyCommon(payload: CommonPayloadFields, options: CommonOptions): void {
-    if (options.cc) {
-      const ccList = normalizeRecipients(options.cc);
-      if (ccList.length > 0) {
-        payload.cc = ccList.map((r) => ({
-          email_address: { address: r.address, name: r.name || "" },
-        }));
-      }
+  private applyCommon(
+    payload: CommonPayloadFields,
+    options: CommonOptions,
+    recipientOverride?: { cc: EmailAddress[]; bcc: EmailAddress[] },
+  ): void {
+    const ccList = recipientOverride ? recipientOverride.cc : normalizeRecipients(options.cc);
+    if (ccList.length > 0) {
+      payload.cc = ccList.map((r) => ({
+        email_address: { address: r.address, name: r.name || "" },
+      }));
     }
 
-    if (options.bcc) {
-      const bccList = normalizeRecipients(options.bcc);
-      if (bccList.length > 0) {
-        payload.bcc = bccList.map((r) => ({
-          email_address: { address: r.address, name: r.name || "" },
-        }));
-      }
+    const bccList = recipientOverride ? recipientOverride.bcc : normalizeRecipients(options.bcc);
+    if (bccList.length > 0) {
+      payload.bcc = bccList.map((r) => ({
+        email_address: { address: r.address, name: r.name || "" },
+      }));
     }
 
     if (options.replyTo) {
@@ -381,6 +488,55 @@ export class CpaasHttpSender implements IEmailSender {
       success: true,
       messageId,
       rawResponse: responseData,
+    };
+  }
+
+  /**
+   * Posts one or more batch payloads sequentially. A single payload preserves
+   * the provider response shape; multiple payloads expose the provider
+   * responses as an array in request order.
+   */
+  private async postMany(url: string, payloads: unknown[]): Promise<SendResult> {
+    const results: SendResult[] = [];
+
+    for (let i = 0; i < payloads.length; i++) {
+      try {
+        results.push(await this.post(url, payloads[i]));
+      } catch (err) {
+        if (payloads.length === 1) {
+          throw err;
+        }
+
+        const message = err instanceof Error ? err.message : String(err);
+        const reason = message.replace(/^CpaasHttpSender:\s*/, "");
+        const details =
+          err instanceof TransportError
+            ? {
+                statusCode: err.statusCode,
+                responseBody: err.responseBody,
+                rawResponse: err.rawResponse,
+              }
+            : {};
+
+        throw new TransportError(
+          `CpaasHttpSender: Batch request ${i + 1} of ${payloads.length} failed - ${reason}`,
+          {
+            transportName: this.name,
+            ...details,
+            cause: err,
+          },
+        );
+      }
+    }
+
+    if (results.length === 1) {
+      return results[0];
+    }
+
+    return {
+      success: true,
+      messageId: results.find((result) => result.messageId)?.messageId,
+      rawResponse: results.map((result) => result.rawResponse),
     };
   }
 }

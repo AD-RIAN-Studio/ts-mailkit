@@ -23,8 +23,10 @@ describe("bulk types", () => {
       subject: "Hi",
       html: "<p>Hi</p>",
       trackClicks: true,
+      loopBatch: true,
     };
     expect(options.trackClicks).toBe(true);
+    expect(options.loopBatch).toBe(true);
   });
 
   it("accepts single and bulk template send options", () => {
@@ -36,6 +38,7 @@ describe("bulk types", () => {
     const bulk: BulkKnownTemplateSendOptions = {
       templateId: "t",
       to: [{ address: "a@example.com", mergeInfo: { x: "1" } }],
+      loopBatch: true,
     };
     expect(single.templateId).toBe("t");
     expect(bulk.to[0].mergeInfo).toEqual({ x: "1" });

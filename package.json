@@ -1,6 +1,6 @@
 {
   "name": "ts-mailkit",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Strictly typed, modular, and composable email composition and dispatch library for TypeScript and modern edge runtimes.",
   "keywords": [
     "cpaas",
@@ -8,6 +8,7 @@
     "edge",
     "email",
     "mailer",
+    "smtp",
     "transactional-email",
     "typescript",
     "workerd",
@@ -37,6 +38,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./smtp": {
+      "types": "./dist/transports/smtp/index.d.ts",
+      "import": "./dist/smtp.js",
+      "require": "./dist/smtp.cjs"
     }
   },
   "publishConfig": {
@@ -53,12 +59,21 @@
     "test": "vp test run test/unit",
     "test:unit": "vp test run test/unit",
     "test:watch": "vp test test/unit",
-    "prepublishOnly": "pnpm run check && pnpm run typecheck && pnpm run test:unit && pnpm run build"
+    "check:packaging": "node scripts/check-packaging.mjs",
+    "prepublishOnly": "pnpm run check && pnpm run typecheck && pnpm run test:unit && pnpm run build && pnpm run check:packaging"
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
-    "tsx": "^4.19.3",
+    "nodemailer": "^10.6.2",
     "typescript": "^7.0.2",
     "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "nodemailer": "^10.0.0"
+  },
+  "peerDependenciesMeta": {
+    "nodemailer": {
+      "optional": true
+    }
   }
 }

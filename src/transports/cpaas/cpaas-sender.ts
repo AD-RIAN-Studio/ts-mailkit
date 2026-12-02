@@ -412,17 +412,12 @@ export class CpaasHttpSender implements IEmailSender {
   private toAttachmentPayload(att: EmailAttachment): CpaasAttachmentPayload {
     let contentBase64: string;
     if (typeof att.content === "string") {
-      contentBase64 = att.content;
-    } else if (typeof Buffer !== "undefined") {
-      contentBase64 = Buffer.from(att.content).toString("base64");
+      contentBase64 =
+        att.encoding === "utf8"
+          ? this.encodeBase64(new TextEncoder().encode(att.content))
+          : att.content;
     } else {
-      // Browser / Edge fallback for Uint8Array
-      let binary = "";
-      const bytes = new Uint8Array(att.content);
-      for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      contentBase64 = btoa(binary);
+      contentBase64 = this.encodeBase64(att.content);
     }
 
     return {
@@ -431,6 +426,23 @@ export class CpaasHttpSender implements IEmailSender {
       mime_type: att.mimeType || att.contentType || "application/octet-stream",
       cid: att.cid,
     };
+  }
+
+  /**
+   * Encodes binary content as base64 using Buffer when available, with a btoa
+   * fallback for browser/edge runtimes.
+   */
+  private encodeBase64(content: Uint8Array): string {
+    if (typeof Buffer !== "undefined") {
+      return Buffer.from(content).toString("base64");
+    }
+
+    let binary = "";
+    const bytes = new Uint8Array(content);
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
   }
 
   // ─── HTTP ──────────────────────────────────────────────────────────────────

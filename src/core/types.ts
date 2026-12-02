@@ -84,6 +84,15 @@ export interface EmailAttachment {
    * Content can be base64-encoded string, plain text, or binary Buffer/Uint8Array.
    */
   content: string | Uint8Array;
+  /**
+   * How a string `content` value is interpreted:
+   * - `"base64"`: the string is already base64-encoded.
+   * - `"utf8"`: the string is plain UTF-8 text and will be encoded by the transport.
+   *
+   * Defaults are transport-specific (Zoho CPaaS: `"base64"`; SMTP: `"utf8"`).
+   * Ignored when `content` is a `Uint8Array`.
+   */
+  encoding?: "base64" | "utf8";
   mimeType?: string;
   contentType?: string;
   cid?: string;

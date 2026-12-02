@@ -122,6 +122,60 @@ describe("CpaasHttpSender", () => {
     ]);
   });
 
+  it("encodes explicit utf8 attachments and preserves base64 attachments", async () => {
+    let capturedBody: any = null;
+
+    const mockFetch = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      capturedBody = JSON.parse(init.body as string);
+      return mockResponse({ data: [{ message_id: "att-1" }] });
+    });
+
+    const sender = new CpaasHttpSender({
+      apiToken: "token",
+      from: "from@domain.com",
+      fetch: mockFetch,
+    });
+
+    await sender.send({
+      to: "to@example.com",
+      subject: "Attachments",
+      html: "<p>Files</p>",
+      attachments: [
+        { filename: "plain.txt", content: "Hello, world!", encoding: "utf8" },
+        { filename: "explicit.bin", content: "AAEC", encoding: "base64" },
+        { filename: "legacy.bin", content: "AAEC" },
+        { filename: "raw.bin", content: new Uint8Array([1, 2, 3]) },
+      ],
+    });
+
+    expect(capturedBody.attachments).toEqual([
+      {
+        name: "plain.txt",
+        content: Buffer.from("Hello, world!", "utf8").toString("base64"),
+        mime_type: "application/octet-stream",
+        cid: undefined,
+      },
+      {
+        name: "explicit.bin",
+        content: "AAEC",
+        mime_type: "application/octet-stream",
+        cid: undefined,
+      },
+      {
+        name: "legacy.bin",
+        content: "AAEC",
+        mime_type: "application/octet-stream",
+        cid: undefined,
+      },
+      {
+        name: "raw.bin",
+        content: Buffer.from([1, 2, 3]).toString("base64"),
+        mime_type: "application/octet-stream",
+        cid: undefined,
+      },
+    ]);
+  });
+
   it("sends bulk email via the batch endpoint", async () => {
     let capturedUrl = "";
     let capturedBody: any = null;

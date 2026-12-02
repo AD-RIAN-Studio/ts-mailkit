@@ -2,12 +2,18 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   pack: {
-    entry: ["src/index.ts"],
+    entry: {
+      index: "src/index.ts",
+      smtp: "src/transports/smtp/index.ts",
+    },
     format: ["esm", "cjs"],
     dts: false,
     clean: true,
     sourcemap: true,
     minify: false,
+    deps: {
+      neverBundle: ["nodemailer"],
+    },
     outExtensions: ({ format }) => ({
       js: format === "cjs" ? ".cjs" : ".js",
     }),

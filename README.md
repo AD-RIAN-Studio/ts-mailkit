@@ -11,9 +11,10 @@ Works seamlessly in **Node.js**, **Cloudflare Workers** (`workerd`), **Bun**, **
 - **Type-Safe DTOs**: Strongly-typed Data Transfer Objects for transactional emails (verification, password reset, 2FA, magic links, newsletters).
 - **Pluggable Transports (`IEmailSender`)**: Decoupled transport adapter interface with built-in senders:
   - `CpaasHttpSender` (Zoho CPaaS transactional API via native `fetch`; rejects requests over 500 recipients before dispatch unless `loopBatch` is enabled).
+  - `SmtpSender` (Opt-in SMTP transport backed by the optional `nodemailer` peer; imported from `ts-mailkit/smtp`).
   - `MemoryEmailSender` (In-memory mock transport for unit and integration testing).
   - `ConsoleEmailSender` (Formatted terminal logger for local development).
-- **Zero Runtime Dependencies**: Core uses standard web APIs (global `fetch`), ensuring zero heavy dependencies and complete edge compatibility.
+- **Zero Runtime Dependencies (Core)**: Core and HTTP transports use standard web APIs (global `fetch`), ensuring zero heavy dependencies and maximum edge compatibility. The opt-in SMTP transport uses `nodemailer` as an optional peer.
 - **Separation of Concerns**: Strict decoupling between:
   1. DTO schema and validation.
   2. Template building and responsive HTML rendering.
@@ -43,6 +44,13 @@ yarn add ts-mailkit
 
 # bun
 bun add ts-mailkit
+```
+
+For SMTP, install the optional peer dependency as well:
+
+```bash
+pnpm add nodemailer
+# or: npm install nodemailer / yarn add nodemailer / bun add nodemailer
 ```
 
 ---
@@ -216,6 +224,7 @@ await mailer.sendRaw({
     {
       filename: "report.txt",
       content: "Database log summary...",
+      encoding: "utf8",
       mimeType: "text/plain",
     },
   ],
@@ -238,13 +247,13 @@ const simple = parseEmailAddress("jane@example.com");
 
 ### 6. Pluggable Transports (`IEmailSender`)
 
-You can implement custom transports (e.g. SMTP, Resend, SendGrid, Postmark) by satisfying the `IEmailSender` interface. Bulk and provider-template capabilities are optional: implement `sendBulk`, `sendKnownTemplate`, and/or `sendBulkKnownTemplate` to enable them. `MailKit` throws a `ConfigurationError` if a method is called on a transport that does not implement it.
+You can implement custom transports (e.g. Resend, SendGrid, Postmark) by satisfying the `IEmailSender` interface. Bulk and provider-template capabilities are optional: implement `sendBulk`, `sendKnownTemplate`, and/or `sendBulkKnownTemplate` to enable them. `MailKit` throws a `ConfigurationError` if a method is called on a transport that does not implement it. For SMTP, use the built-in `SmtpSender` from `ts-mailkit/smtp`; a custom SMTP client can implement `IEmailSender` directly.
 
 ```ts
 import type { IEmailSender, SendMailOptions, SendResult } from "ts-mailkit";
 
-export class CustomSmtpSender implements IEmailSender {
-  readonly name = "smtp";
+export class CustomWebhookSender implements IEmailSender {
+  readonly name = "webhook";
 
   async send(options: SendMailOptions): Promise<SendResult> {
     // Custom dispatch logic using your preferred protocol or client
@@ -256,9 +265,43 @@ export class CustomSmtpSender implements IEmailSender {
 }
 ```
 
-### 7. Bulk Messaging & Provider-Side Templates
+### 7. Sending via SMTP (Opt-in)
 
-`MailKit` exposes four canonical send methods. Bulk methods hit the provider's batch endpoints directly and deliver an individual copy to each recipient. Set `loopBatch: true` on a bulk call to split batches larger than the provider's per-request limit into sequential requests.
+SMTP is available only from the `ts-mailkit/smtp` subpath, so the root package and other transports never pull in `nodemailer` or Node-only socket code.
+
+```ts
+import { createMailKit } from "ts-mailkit";
+import { SmtpSender } from "ts-mailkit/smtp";
+
+const transport = new SmtpSender({
+  host: process.env.SMTP_HOST!,
+  port: 587, // use 465 for implicit TLS
+  secure: false, // true when port is 465
+  auth: {
+    user: process.env.SMTP_USER!,
+    pass: process.env.SMTP_PASS!,
+  },
+  from: { address: "noreply@yourdomain.com", name: "Acme App" },
+  // Optional: tls, pool, maxConnections, timeouts, dkim, logger, debug
+});
+
+const mailer = createMailKit({ transport });
+
+await mailer.sendMail({ to: "alex@example.com", template: verificationEmail });
+```
+
+Notes:
+
+- SMTP requires Node.js 20+, Bun, or Deno with npm compatibility because `nodemailer` needs TCP sockets. It does not run on Cloudflare Workers or other edge-only runtimes.
+- `SmtpSender` exposes `verify()` and `close()` for connection checks and pooled-transport shutdown.
+- `sendBulkMail` sends an individual private message per recipient, so recipients are never exposed to one another. `cc` and `bcc` are included on the first message only.
+- Provider-side template methods (`sendKnownTemplate`, `sendBulkKnownTemplate`) are not supported over SMTP because SMTP has no template store.
+- OAuth2 is supported via `auth: { type: "OAuth2", user, clientId, clientSecret, refreshToken }`. DKIM signing is available through the `dkim` option.
+- String attachment content is UTF-8 by default for SMTP. Set `encoding: "base64"` for already-encoded content, or use `Uint8Array` for binary data.
+
+### 8. Bulk Messaging & Provider-Side Templates
+
+`MailKit` exposes four canonical send methods. Provider transports with batch endpoints hit them directly and deliver an individual copy to each recipient; the SMTP transport sends one message per recipient sequentially. Set `loopBatch: true` on a bulk call to split batches larger than the provider's per-request limit into sequential requests.
 
 ```ts
 // 1. Bulk manual template: the SAME rendered DTO is delivered individually
@@ -300,7 +343,7 @@ Set `CpaasHttpConfig.preferTemplateAlias: true` to send `template_alias` instead
 
 > **Recipient limit:** Zoho CPaaS accepts at most **500 recipients per request**, counted across `to`, `cc`, and `bcc`. By default, `CpaasHttpSender` validates this before making any network request and throws a `TransportError` when exceeded. Pass `loopBatch: true` to split the `to` list into sequential requests instead; `cc` and `bcc` are included in the first request only so each recipient receives exactly one copy. When a batch is split, `SendResult.rawResponse` is an array of the provider's responses in request order; a single request keeps the usual object shape.
 
-### 8. Building Upload-Ready Templates
+### 9. Building Upload-Ready Templates
 
 `buildHTMLTemplate` and `buildPlainTextTemplate` turn the canonical `EmailTemplateDto` into content you can upload to a messaging platform:
 

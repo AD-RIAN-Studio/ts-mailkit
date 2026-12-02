@@ -1,9 +1,5 @@
-import {
-  normalizeRecipients,
-  type Recipient,
-  type SendMailOptions,
-  type SendResult,
-} from "../../core/types.js";
+import { normalizeRecipients } from "../../core/addressing.js";
+import type { Recipient, SendMailOptions, SendResult } from "../../core/types.js";
 import type {
   BulkKnownTemplateSendOptions,
   BulkSendOptions,

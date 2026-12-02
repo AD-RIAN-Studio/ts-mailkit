@@ -1,11 +1,14 @@
 import { describe, it, expect } from "vite-plus/test";
 import {
-  parseEmailAddress,
+  applyFromName,
+  applyToName,
   normalizeRecipient,
   normalizeRecipients,
-} from "../../src/core/types.js";
+  parseEmailAddress,
+} from "../../src/core/addressing.js";
+import { parseEmailAddress as parseEmailAddressFromRoot } from "../../src/index.js";
 
-describe("Types & Recipient Normalization", () => {
+describe("Addressing & Recipient Normalization", () => {
   describe("parseEmailAddress", () => {
     it("parses standard email string without name", () => {
       expect(parseEmailAddress("user@example.com")).toEqual({
@@ -84,6 +87,46 @@ describe("Types & Recipient Normalization", () => {
 
     it("returns empty array when recipients is undefined", () => {
       expect(normalizeRecipients(undefined)).toEqual([]);
+    });
+  });
+
+  describe("applyToName", () => {
+    it("adds a display name to a plain string recipient", () => {
+      expect(applyToName("user@example.com", "User")).toEqual({
+        address: "user@example.com",
+        name: "User",
+      });
+    });
+
+    it("leaves objects and unnamed recipients unchanged", () => {
+      const recipient = { address: "user@example.com", name: "Existing" };
+      const recipients = ["a@example.com"];
+
+      expect(applyToName(recipient, "Ignored")).toBe(recipient);
+      expect(applyToName("user@example.com")).toBe("user@example.com");
+      expect(applyToName(recipients, "Ignored")).toBe(recipients);
+    });
+  });
+
+  describe("applyFromName", () => {
+    it("normalizes the sender and applies the override name", () => {
+      expect(applyFromName({ email: "  sender@example.com " }, "Sender")).toEqual({
+        address: "sender@example.com",
+        name: "Sender",
+      });
+    });
+
+    it("returns the original sender when no name is provided", () => {
+      expect(applyFromName("sender@example.com")).toBe("sender@example.com");
+      expect(applyFromName(undefined, "Sender")).toBeUndefined();
+    });
+  });
+
+  describe("package root re-export", () => {
+    it("exports parseEmailAddress from the root barrel", () => {
+      expect(parseEmailAddressFromRoot("root@example.com")).toEqual({
+        address: "root@example.com",
+      });
     });
   });
 });

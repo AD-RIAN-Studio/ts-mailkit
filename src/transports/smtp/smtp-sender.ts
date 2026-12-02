@@ -1,13 +1,13 @@
+import { normalizeRecipient, normalizeRecipients } from "../../core/addressing.js";
 import { ConfigurationError, TransportError } from "../../core/errors.js";
-import {
-  normalizeRecipient,
-  normalizeRecipients,
-  type BulkSendOptions,
-  type EmailAddress,
-  type EmailAttachment,
-  type SendMailOptions,
-  type SendResult,
+import type {
+  BulkSendOptions,
+  EmailAddress,
+  EmailAttachment,
+  SendMailOptions,
+  SendResult,
 } from "../../core/types.js";
+import { combineBulkResults, normalizeDefaultFrom } from "../common.js";
 import type { IEmailSender } from "../sender.interface.js";
 import {
   createNodemailerTransporter,
@@ -51,14 +51,7 @@ export class SmtpSender implements IEmailSender {
     if (!config || typeof config !== "object") {
       throw new ConfigurationError("SmtpSender: Configuration object is required.");
     }
-    if (!config.from) {
-      throw new ConfigurationError("SmtpSender: Missing required default from address.");
-    }
-
-    this.defaultFrom = normalizeRecipient(config.from);
-    if (!this.defaultFrom.address) {
-      throw new ConfigurationError("SmtpSender: Configured from address must not be empty.");
-    }
+    this.defaultFrom = normalizeDefaultFrom(config.from, "SmtpSender");
 
     const host = typeof config.host === "string" ? config.host.trim() : "";
     if (!host) {
@@ -124,15 +117,7 @@ export class SmtpSender implements IEmailSender {
       );
     }
 
-    if (results.length === 1) {
-      return results[0];
-    }
-
-    return {
-      success: true,
-      messageId: results.find((result) => result.messageId)?.messageId,
-      rawResponse: results.map((result) => result.rawResponse),
-    };
+    return combineBulkResults(results);
   }
 
   /**

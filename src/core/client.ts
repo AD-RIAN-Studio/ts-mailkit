@@ -3,8 +3,8 @@ import type { IEmailRenderer, RenderedEmail } from "../renderers/renderer.interf
 import { DefaultEmailRenderer } from "../renderers/default/default-renderer.js";
 import { htmlToPlainText } from "../renderers/utils/html-to-plaintext.js";
 import type { EmailTemplateDto } from "../templates/dto/index.js";
+import { applyFromName, applyToName } from "./addressing.js";
 import {
-  normalizeRecipient,
   type BulkKnownTemplateSendOptions,
   type KnownTemplateSendOptions,
   type MailAddressOptions,
@@ -115,15 +115,10 @@ export class MailKit {
     const plaintextBody = template.noHtmlMessage ?? rendered.text;
 
     // Format recipients
-    let toRecipients: Recipient | Recipient[];
-    if (typeof options.to === "string" && recipientName) {
-      toRecipients = { address: options.to, name: recipientName };
-    } else {
-      toRecipients = options.to;
-    }
+    const toRecipients = applyToName(options.to, recipientName);
 
     // Resolve From address
-    const from = this.applyFromName(options.from ?? this.defaultFrom, resolvedFromName);
+    const from = applyFromName(options.from ?? this.defaultFrom, resolvedFromName);
 
     return await this.sendRaw({
       to: toRecipients,
@@ -170,7 +165,7 @@ export class MailKit {
 
     const rendered = await this.renderer.render(template);
     const plaintextBody = template.noHtmlMessage ?? rendered.text;
-    const from = this.applyFromName(options.from ?? this.defaultFrom, resolvedFromName);
+    const from = applyFromName(options.from ?? this.defaultFrom, resolvedFromName);
 
     return await transport.sendBulk({
       to: options.to,
@@ -240,17 +235,6 @@ export class MailKit {
       resolved = this.defaultBrandName;
     }
     return resolved;
-  }
-
-  private applyFromName(
-    from: Recipient | undefined,
-    fromName: string | undefined,
-  ): Recipient | undefined {
-    if (fromName && from) {
-      const normalizedFrom = normalizeRecipient(from);
-      return { address: normalizedFrom.address, name: fromName };
-    }
-    return from;
   }
 
   /**

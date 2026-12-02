@@ -1,5 +1,6 @@
 // ─── Core Types, Envelopes & Errors ──────────────────────────────────────────
 export * from "./core/types.js";
+export * from "./core/addressing.js";
 export * from "./core/errors.js";
 export * from "./core/client.js";
 

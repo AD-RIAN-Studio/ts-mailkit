@@ -43,9 +43,10 @@ pnpm run check && pnpm run typecheck && pnpm test:unit && pnpm run build && pnpm
 
 ## Architectural Boundaries
 
-- `src/core/`: Domain models and option types (`types.ts`), error hierarchy (`errors.ts`), and client facade (`client.ts`). Shared option bases (`MailAddressOptions`, `MailMetadataOptions`, `TrackingOptions`) and bulk/template option types live in `types.ts`.
+- `src/core/`: Domain models and option types (`types.ts`), address parsing and recipient normalization (`addressing.ts`), error hierarchy (`errors.ts`), and client facade (`client.ts`). Shared option bases (`MailAddressOptions`, `MailMetadataOptions`, `TrackingOptions`) and bulk/template option types live in `types.ts`; `types.ts` must stay a pure data-shape module.
 - `src/transports/`: Pluggable senders implementing `IEmailSender`.
-  - `src/transports/cpaas/`: Zoho CPaaS (formerly ZeptoMail) HTTP adapter (`CpaasHttpSender`, uses global `fetch`). Rejects requests over Zoho's 500-recipient limit (to + cc + bcc) before dispatch.
+  - `src/transports/common.ts`: Helpers shared by transports (default `from` validation and bulk-result combining). Provider-specific request/response logic stays in each provider module.
+  - `src/transports/cpaas/`: Zoho CPaaS (formerly ZeptoMail) HTTP adapter (`CpaasHttpSender`, uses global `fetch`). Configuration normalization lives in `settings.ts`, payload construction/chunking in `payload.ts`, and HTTP dispatch in `cpaas-sender.ts`. Rejects requests over Zoho's 500-recipient limit (to + cc + bcc) before dispatch.
   - `src/transports/smtp/`: Opt-in SMTP adapter (`SmtpSender`) backed by the optional `nodemailer` peer. Exposed only via `ts-mailkit/smtp`; never re-export it from `src/index.ts`. Custom SMTP clients implement `IEmailSender` directly.
   - `src/transports/memory/`: In-memory transport for unit/integration tests.
   - `src/transports/console/`: Terminal logger transport for dev mode.
@@ -88,3 +89,4 @@ pnpm run check && pnpm run typecheck && pnpm test:unit && pnpm run build && pnpm
   - Consumers import the canonical type directly — never create `export type X = Y` aliases to match method names.
   - Never re-export imported types from intermediate modules (`factory.ts` must not `export type { ... }` what `dto/index.ts` already exports). Public entry barrels are the exception: `src/index.ts` and `src/transports/smtp/index.ts`.
   - Method signatures reference canonical names verbatim (e.g. `createNewsLetter(params: NewsletterParams)`, not `NewsLetterParams`).
+- **Module Layering**: Type modules (`types.ts`, transport config types) hold data shapes only. Do not add parsers, normalizers, validators, or other free-function helpers to them; put shared addressing logic in `src/core/addressing.ts`, shared transport helpers in `src/transports/common.ts`, and provider-specific behavior in the provider module.
